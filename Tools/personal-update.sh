@@ -81,6 +81,8 @@ mkdir -p "$STATE"
 LOCK="$STATE/lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
     owner="$(cat "$LOCK/pid" 2>/dev/null)"
+    # Just created by another run that hasn't written its PID yet.
+    [[ -z "$owner" ]] && { sleep 2; owner="$(cat "$LOCK/pid" 2>/dev/null)"; }
     if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
         print "Another update is already running (pid $owner)."
         rm -f "$0"
@@ -91,14 +93,29 @@ if ! mkdir "$LOCK" 2>/dev/null; then
 fi
 print $$ > "$LOCK/pid"
 BACKUP="$STATE/Vorssaint.app.previous"
-cleanup() { rm -rf "$LOCK"; rm -f "$0"; }
+INSTALLING=0
+restore_backup() {
+    if [[ -d "$BACKUP" ]] && codesign --verify --deep --strict "$BACKUP" 2>/dev/null; then
+        rm -rf "$APP"
+        ditto "$BACKUP" "$APP"
+    fi
+    open "$APP" 2>/dev/null
+}
+cleanup() {
+    # Interrupted between quitting the app and a verified install: put it back.
+    if (( INSTALLING )); then
+        restore_backup
+        notify "Vorssaint personal" "La actualización se interrumpió; restauré la versión anterior."
+    fi
+    rm -rf "$LOCK"; rm -f "$0"
+}
 trap cleanup EXIT
 # zsh skips the EXIT trap on signals; turn them into an exit.
 trap 'exit 1' INT TERM HUP
 
 # The in-app button leaves this marker; the weekly run keeps "up to date" quiet.
 MANUAL=0
-[[ -f "$STATE/manual" ]] && MANUAL=1
+[[ -n "$(find "$STATE/manual" -mmin -15 2>/dev/null)" ]] && MANUAL=1
 rm -f "$STATE/manual"
 
 cd "$REPO" || { notify "Vorssaint personal" "No encuentro el repositorio en $REPO"; exit 1; }
@@ -144,7 +161,7 @@ if [[ "$base" != "$latest" ]]; then
     fi
     # Upstream could add another way to install official releases; never build
     # without the guard that keeps them from replacing this build.
-    if ! grep -q "PersonalUpdate.isActive" Sources/Vorssaint/Services/Update/UpdateService.swift; then
+    if (( $(grep -c "PersonalUpdate.isActive" Sources/Vorssaint/Services/Update/UpdateService.swift) < 3 )); then
         git reset -q --hard "$before"
         notify "Vorssaint personal" "Vorssaint ${latest#v} cambió el actualizador; revisa el parche a mano. Sigues con ${installed}."
         exit 1
@@ -164,19 +181,22 @@ fi
 print "▸ Installing"
 # Keep the current app to put back if the install fails half way.
 rm -rf "$BACKUP"
-[[ -d "$APP" ]] && ditto "$APP" "$BACKUP"
+if [[ -d "$APP" ]] && ! { ditto "$APP" "$BACKUP" && codesign --verify --deep --strict "$BACKUP" 2>/dev/null; }; then
+    rm -rf "$BACKUP"
+    notify "Vorssaint personal" "No pude guardar una copia de la versión actual; no instalo. Detalles en $LOG"
+    exit 1
+fi
+INSTALLING=1
 # Quit properly so Vorssaint restores what it changes (build.sh would kill it).
 osascript -e 'tell application id "com.vorssaint.utils" to quit' >/dev/null 2>&1
 for _ in {1..50}; do pgrep -xq Vorssaint || break; sleep 0.2; done
 if ! ./build.sh --install || ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
-    if [[ -d "$BACKUP" ]]; then
-        rm -rf "$APP"
-        ditto "$BACKUP" "$APP"
-    fi
-    open "$APP" 2>/dev/null
+    INSTALLING=0
+    restore_backup
     notify "Vorssaint personal" "La instalación falló; restauré la versión anterior. Detalles en $LOG"
     exit 1
 fi
+INSTALLING=0
 rm -rf "$BACKUP"
 open "$APP"
 
