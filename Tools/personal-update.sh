@@ -201,7 +201,7 @@ rm -rf "$BACKUP"
 open "$APP"
 
 # Keep the fork's copy of the branch current; best effort.
-git push -q --force-with-lease origin "$BRANCH" 2>/dev/null || true
+git push -q --force origin "$BRANCH" 2>/dev/null || true
 
 notify "Vorssaint personal" "Actualizada a ${latest#v} con el icono de Pulse."
 print "=== $(date '+%F %T') done"
