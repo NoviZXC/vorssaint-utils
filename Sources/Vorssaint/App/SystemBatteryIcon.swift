@@ -55,7 +55,8 @@ enum SystemBatteryIcon {
         let charging = isCharging || (externalConnected && clamped < 99)
         let showsPercentage = externalConnected
 
-        let key = "\(clamped)|\(charging)|\(externalConnected)|\(colour.rawValue)|\(height)" as NSString
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let key = "\(clamped)|\(charging)|\(externalConnected)|\(colour.rawValue)|\(height)|\(scale)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
         guard let base = renderer.render(renderer.cache, renderer.selector, level, charging,

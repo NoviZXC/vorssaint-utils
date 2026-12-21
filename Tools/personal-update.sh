@@ -73,17 +73,36 @@ if [[ "${VORSSAINT_PERSONAL_UPDATE_COPY:-}" != "1" ]]; then
 fi
 REPO="${VORSSAINT_PERSONAL_REPO:-$REPO}"
 FORCE=0; [[ "${1:-}" == "--force" ]] && FORCE=1
+STATE="$HOME/Library/Caches/vorssaint-personal-update"
+mkdir -p "$STATE"
 
-# One run at a time (the weekly job and the button can overlap).
-LOCK="${TMPDIR:-/tmp}/vorssaint-personal-update.lock"
+# One run at a time (the weekly job and the button can overlap). The lock
+# holds the owner's PID, so one left by a killed run doesn't block forever.
+LOCK="$STATE/lock"
 if ! mkdir "$LOCK" 2>/dev/null; then
-    print "Another update is already running."
-    exit 0
+    owner="$(cat "$LOCK/pid" 2>/dev/null)"
+    if [[ -n "$owner" ]] && kill -0 "$owner" 2>/dev/null; then
+        print "Another update is already running (pid $owner)."
+        rm -f "$0"
+        exit 0
+    fi
+    rm -rf "$LOCK"
+    mkdir "$LOCK" || { rm -f "$0"; exit 1; }
 fi
-trap 'rm -rf "$LOCK"; rm -f "$0"' EXIT
+print $$ > "$LOCK/pid"
+BACKUP="$STATE/Vorssaint.app.previous"
+cleanup() { rm -rf "$LOCK"; rm -f "$0"; }
+trap cleanup EXIT
+# zsh skips the EXIT trap on signals; turn them into an exit.
+trap 'exit 1' INT TERM HUP
+
+# The in-app button leaves this marker; the weekly run keeps "up to date" quiet.
+MANUAL=0
+[[ -f "$STATE/manual" ]] && MANUAL=1
+rm -f "$STATE/manual"
 
 cd "$REPO" || { notify "Vorssaint personal" "No encuentro el repositorio en $REPO"; exit 1; }
-print "=== $(date '+%F %T') update started"
+print "=== $(date '+%F %T') update started (manual=$MANUAL force=$FORCE)"
 
 if [[ "$(git branch --show-current)" != "$BRANCH" ]]; then
     notify "Vorssaint personal" "El repositorio no está en la rama $BRANCH; no actualizo."
@@ -94,16 +113,20 @@ if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
     exit 1
 fi
 
-if ! git fetch -q upstream --tags; then
-    notify "Vorssaint personal" "No pude consultar las versiones de Vorssaint (¿sin internet?)."
+if ! fetch_error="$(git fetch -q --force upstream --tags 2>&1)"; then
+    print -r -- "$fetch_error"
+    notify "Vorssaint personal" "No pude consultar las versiones de Vorssaint. Detalles en $LOG"
     exit 1
 fi
 
 latest="$(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)"
 base="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*' HEAD 2>/dev/null)"
 installed="$(defaults read "$APP/Contents/Info" CFBundleShortVersionString 2>/dev/null || print none)"
+# Read the whole output first: grep -q closing the pipe early would make
+# codesign die of SIGPIPE, and pipefail would then report no match.
+signature="$(codesign -dv "$APP" 2>&1)"
 official=0
-codesign -dv "$APP" 2>&1 | grep -q "TeamIdentifier=$OFFICIAL_TEAM" && official=1
+[[ "$signature" == *"TeamIdentifier=$OFFICIAL_TEAM"* ]] && official=1
 print "latest=$latest base=$base installed=$installed official=$official"
 
 if [[ -z "$latest" || -z "$base" ]]; then
@@ -112,14 +135,23 @@ if [[ -z "$latest" || -z "$base" ]]; then
 fi
 
 if [[ "$base" != "$latest" ]]; then
+    before="$(git rev-parse HEAD)"
     print "▸ Rebasing $BRANCH from $base onto $latest"
     if ! git rebase --onto "$latest" "$base" "$BRANCH"; then
         git rebase --abort 2>/dev/null
         notify "Vorssaint personal" "Vorssaint ${latest#v} salió, pero el parche del icono choca con los cambios. Sigues con ${installed}."
         exit 1
     fi
+    # Upstream could add another way to install official releases; never build
+    # without the guard that keeps them from replacing this build.
+    if ! grep -q "PersonalUpdate.isActive" Sources/Vorssaint/Services/Update/UpdateService.swift; then
+        git reset -q --hard "$before"
+        notify "Vorssaint personal" "Vorssaint ${latest#v} cambió el actualizador; revisa el parche a mano. Sigues con ${installed}."
+        exit 1
+    fi
 elif (( !FORCE && !official )) && [[ "$installed" == "${latest#v}" ]]; then
-    notify "Vorssaint personal" "Ya tienes la última versión (${latest#v}) con el icono de Pulse."
+    (( MANUAL )) && notify "Vorssaint personal" "Ya tienes la última versión (${latest#v}) con el icono de Pulse."
+    print "Up to date."
     exit 0
 fi
 
@@ -130,11 +162,22 @@ if ! ./build.sh || ! ./build/Vorssaint --selftest; then
 fi
 
 print "▸ Installing"
-if ! ./build.sh --install; then
-    notify "Vorssaint personal" "La instalación falló. Detalles en $LOG"
+# Keep the current app to put back if the install fails half way.
+rm -rf "$BACKUP"
+[[ -d "$APP" ]] && ditto "$APP" "$BACKUP"
+# Quit properly so Vorssaint restores what it changes (build.sh would kill it).
+osascript -e 'tell application id "com.vorssaint.utils" to quit' >/dev/null 2>&1
+for _ in {1..50}; do pgrep -xq Vorssaint || break; sleep 0.2; done
+if ! ./build.sh --install || ! codesign --verify --deep --strict "$APP" 2>/dev/null; then
+    if [[ -d "$BACKUP" ]]; then
+        rm -rf "$APP"
+        ditto "$BACKUP" "$APP"
+    fi
     open "$APP" 2>/dev/null
+    notify "Vorssaint personal" "La instalación falló; restauré la versión anterior. Detalles en $LOG"
     exit 1
 fi
+rm -rf "$BACKUP"
 open "$APP"
 
 # Keep the fork's copy of the branch current; best effort.
