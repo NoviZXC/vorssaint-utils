@@ -57,6 +57,7 @@ struct MonitorSettings: View {
                     groupHeading(l10n.s.monitorMenuBarSection, symbol: "menubar.rectangle")
                     menuBarCard
                     menuBarStyleCard
+                    PulseMenuBarSettingsCard() // Personal build: Pulse's menu bar options.
                     groupHeading(l10n.s.monitorPanelSection, symbol: "macwindow")
                     panelCard
                     if AppFeature.fanControl.isAvailable {

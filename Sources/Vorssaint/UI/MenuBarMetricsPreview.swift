@@ -201,6 +201,13 @@ struct MenuBarMetricsPreview: View {
             .frame(width: MenuBarRenderer.rateBlockWidth(style: style),
                    height: style == .readable ? 22 : 20,
                    alignment: .center)
+        case let .batteryBlock(percent, isCharging, externalConnected, _, style)
+            // Personal build: the same Pulse label as the menu bar.
+            where PulseMenuBar.previewImage(percent: percent, isCharging: isCharging,
+                                            externalConnected: externalConnected, readable: style == .readable) != nil:
+            Image(nsImage: PulseMenuBar.previewImage(percent: percent, isCharging: isCharging,
+                                                     externalConnected: externalConnected,
+                                                     readable: style == .readable) ?? NSImage())
         case let .batteryBlock(percent, isCharging, externalConnected, warning, style):
             HStack(spacing: style == .readable ? 5 : 4) {
                 Image(systemName: BatteryPowerSupport.menuBarSymbol(percent: percent,

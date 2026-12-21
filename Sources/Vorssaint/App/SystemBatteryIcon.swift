@@ -6,10 +6,10 @@
 import AppKit
 import Darwin
 
-/// Draws the menu bar battery the way Pulse does: with the private renderer
-/// behind macOS's own battery menu (BatteryUIKit), so the fill, bolt and plug
-/// match the system icon exactly. Returns nil where that renderer is missing,
-/// and the caller falls back to Vorssaint's SF Symbol icon.
+/// Draws the battery the way Pulse does: with the private renderer behind
+/// macOS's own battery menu (BatteryUIKit), so the fill, bolt and plug match the
+/// system icon exactly. The icon is nil where that renderer is missing; the
+/// menu bar label then draws the nearest SF Symbol instead.
 enum SystemBatteryIcon {
     private typealias Render = @convention(c) (
         AnyObject, Selector, Double, Bool, Bool, Bool, Bool, Bool, Bool, Bool) -> NSImage?
@@ -26,75 +26,77 @@ enum SystemBatteryIcon {
         return (cache, selector, unsafeBitCast(method_getImplementation(method), to: Render.self))
     }()
 
-    private enum Colour: String {
+    static var isAvailable: Bool { renderer != nil }
+
+    /// macOS's colours for the fill: yellow is the one it uses for Low Power Mode.
+    enum Colour: String {
         case none, yellow, red
     }
 
     /// At or below this charge, on battery, macOS turns the fill red.
-    private static let lowLevel = 0.10
+    static let lowLevel = 0.10
 
-    private static let cache: NSCache<NSString, NSImage> = {
-        let cache = NSCache<NSString, NSImage>()
-        cache.countLimit = 16
+    /// The icon, ready to draw in any ink: a solid alpha mask when uncoloured,
+    /// or macOS's coloured image whose grey parts take the ink.
+    struct Icon {
+        let size: NSSize
+        fileprivate let mask: NSImage?
+        fileprivate let coloured: NSImage
+
+        /// Call while drawing: a dynamic `ink` such as labelColor resolves
+        /// against the appearance being drawn into.
+        func draw(in rect: NSRect, ink: NSColor) {
+            if let mask {
+                PulseDrawing.tinted(mask, ink).draw(in: rect)
+            } else if let inked = SystemBatteryIcon.inked(coloured, with: ink) {
+                inked.draw(in: rect)
+            } else {
+                coloured.draw(in: rect)
+            }
+        }
+    }
+
+    private static let cache: NSCache<NSString, Box> = {
+        let cache = NSCache<NSString, Box>()
+        cache.countLimit = 24
         return cache
     }()
 
-    /// The icon alone, as configured in Pulse: the percentage cut into it only
-    /// while on the adapter, no text beside it, yellow in Low Power Mode and red
-    /// when nearly empty on battery. `height` matches the block it replaces so
-    /// the attachment keeps its baseline.
+    private final class Box {
+        let icon: Icon
+        init(_ icon: Icon) { self.icon = icon }
+    }
+
+    /// `level` is the fill from 0 to 1; with `showsPercentage` it is also cut
+    /// into the icon as digits.
+    static func icon(level: Double, charging: Bool, pluggedIn: Bool, showsPercentage: Bool,
+                     colour: Colour) -> Icon? {
+        guard let renderer else { return nil }
+        let level = min(max(level, 0), 1)
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let key = "\(Int((level * 1000).rounded()))|\(charging)|\(pluggedIn)|\(showsPercentage)|\(colour.rawValue)|\(scale)" as NSString
+        if let cached = cache.object(forKey: key) { return cached.icon }
+        guard let base = renderer.render(renderer.cache, renderer.selector, level, charging, pluggedIn,
+                                         false, false, colour == .yellow, showsPercentage,
+                                         colour == .red) else { return nil }
+        let mask = colour == .none ? solidFill(base) : nil
+        if colour == .none, mask == nil { return nil }
+        let icon = Icon(size: base.size, mask: mask, coloured: base)
+        cache.setObject(Box(icon), forKey: key)
+        return icon
+    }
+
+    /// The menu bar battery block: Pulse's label (icon plus the chosen text).
+    /// `height` matches the block it replaces so the attachment keeps its baseline.
     static func menuBarImage(percent: Int, isCharging: Bool, externalConnected: Bool,
                              height: CGFloat) -> NSImage? {
-        guard let renderer else { return nil }
-        let clamped = max(0, min(100, percent))
-        let actual = Double(clamped) / 100
-        let limit = ChargeLimit.current
-        // As in Pulse: the fill and percentage are relative to macOS's Charge
-        // Limit, so a battery held at an 85% limit reads full.
-        let level = limit.fractionOfLimit(actual)
-        let colour: Colour = ProcessInfo.processInfo.isLowPowerModeEnabled ? .yellow
-            : (!externalConnected && actual <= lowLevel ? .red : .none)
-        // As macOS draws it: a bolt while charging or while a limit holds the
-        // charge ("Charging On Hold"), the plug otherwise on the adapter.
-        let charging = isCharging
-            || (externalConnected && limit.isHolding(fraction: actual))
-        let showsPercentage = externalConnected
-
-        let scale = NSScreen.main?.backingScaleFactor ?? 2
-        let key = "\(Int((level * 1000).rounded()))|\(charging)|\(externalConnected)|\(colour.rawValue)|\(height)|\(scale)" as NSString
-        if let cached = cache.object(forKey: key) { return cached }
-
-        guard let base = renderer.render(renderer.cache, renderer.selector, level, charging,
-                                         externalConnected, false, false, colour == .yellow,
-                                         showsPercentage, colour == .red) else { return nil }
-        let solid = colour == .none ? solidFill(base) : nil
-        if colour == .none, solid == nil { return nil }
-
-        let iconSize = base.size
-        let image = NSImage(size: NSSize(width: ceil(iconSize.width), height: height),
-                            flipped: false) { _ in
-            let iconRect = NSRect(x: 0, y: ((height - iconSize.height) / 2).rounded(),
-                                  width: iconSize.width, height: iconSize.height)
-            // Runs at draw time, so labelColor follows the menu bar's appearance.
-            if let solid {
-                solid.draw(in: iconRect)
-                NSColor.labelColor.set()
-                iconRect.fill(using: .sourceAtop)
-            } else if let inked = inked(base, with: NSColor.labelColor) {
-                inked.draw(in: iconRect)
-            } else {
-                base.draw(in: iconRect)
-            }
-            return true
-        }
-        image.isTemplate = false
-        cache.setObject(image, forKey: key)
-        return image
+        PulseMenuBar.image(percent: percent, isCharging: isCharging,
+                           externalConnected: externalConnected, height: height)
     }
 
     /// The coloured icon with its grey parts (outline, empty part, bolt) redrawn
     /// in `ink`, keeping their opacity; the coloured fill is left as it is.
-    private static func inked(_ image: NSImage, with ink: NSColor) -> NSImage? {
+    fileprivate static func inked(_ image: NSImage, with ink: NSColor) -> NSImage? {
         guard let rgb = ink.usingColorSpace(.deviceRGB) else { return nil }
         return transformed(image) { red, green, blue, alpha in
             guard alpha > 0 else { return (0, 0, 0, 0) }
