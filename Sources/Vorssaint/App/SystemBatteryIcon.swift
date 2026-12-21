@@ -47,16 +47,21 @@ enum SystemBatteryIcon {
                              height: CGFloat) -> NSImage? {
         guard let renderer else { return nil }
         let clamped = max(0, min(100, percent))
-        let level = Double(clamped) / 100
+        let actual = Double(clamped) / 100
+        let limit = ChargeLimit.current
+        // As in Pulse: the fill and percentage are relative to macOS's Charge
+        // Limit, so a battery held at an 85% limit reads full.
+        let level = limit.fractionOfLimit(actual)
         let colour: Colour = ProcessInfo.processInfo.isLowPowerModeEnabled ? .yellow
-            : (!externalConnected && level <= lowLevel ? .red : .none)
+            : (!externalConnected && actual <= lowLevel ? .red : .none)
         // As macOS draws it: a bolt while charging or while a limit holds the
-        // charge below full, the plug once it is full on the adapter.
-        let charging = isCharging || (externalConnected && clamped < 99)
+        // charge ("Charging On Hold"), the plug otherwise on the adapter.
+        let charging = isCharging
+            || (externalConnected && limit.isHolding(fraction: actual))
         let showsPercentage = externalConnected
 
         let scale = NSScreen.main?.backingScaleFactor ?? 2
-        let key = "\(clamped)|\(charging)|\(externalConnected)|\(colour.rawValue)|\(height)|\(scale)" as NSString
+        let key = "\(Int((level * 1000).rounded()))|\(charging)|\(externalConnected)|\(colour.rawValue)|\(height)|\(scale)" as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
         guard let base = renderer.render(renderer.cache, renderer.selector, level, charging,
@@ -131,5 +136,97 @@ enum SystemBatteryIcon {
             pixels[index + 3] = UInt8((min(max(result.3, 0), 1) * 255).rounded())
         }
         return context.makeImage().map { NSImage(cgImage: $0, size: image.size) }
+    }
+}
+
+/// macOS's charging policy, read from the private PowerUI framework as Pulse
+/// does: the Charge Limit percentage and whether Optimized Battery Charging is
+/// holding the charge. Read-only. The read is synchronous XPC, so it runs off the
+/// main thread at most once a minute and the icon uses the last answer.
+struct ChargeLimit {
+    /// macOS Charge Limit, when enabled and below 100%.
+    var limitPercent: Int?
+    var optimizedEngaged = false
+
+    /// How far under a known limit the charge can sit while still held by it.
+    private static let onHoldTolerance = 0.03
+
+    func fractionOfLimit(_ fraction: Double) -> Double {
+        guard let limitPercent else { return fraction }
+        return min(fraction / (Double(limitPercent) / 100), 1)
+    }
+
+    /// Plugged in and not charging because a limit holds the charge below full.
+    func isHolding(fraction: Double) -> Bool {
+        guard fraction < 0.995 else { return false }
+        if let limitPercent { return fraction >= Double(limitPercent) / 100 - Self.onHoldTolerance }
+        return optimizedEngaged
+    }
+
+    private static let lock = NSLock()
+    private static var cached = ChargeLimit()
+    private static var readAt: Date?
+    private static var reading = false
+    private static let queue = DispatchQueue(label: "io.github.novizxc.charge-limit", qos: .utility)
+
+    static var current: ChargeLimit {
+        lock.lock(); defer { lock.unlock() }
+        let stale = readAt.map { Date().timeIntervalSince($0) > 60 } ?? true
+        if stale && !reading {
+            reading = true
+            queue.async {
+                let value = read()
+                lock.lock()
+                cached = value
+                readAt = Date()
+                reading = false
+                lock.unlock()
+            }
+        }
+        return cached
+    }
+
+    private typealias BoolMethod = @convention(c) (AnyObject, Selector) -> Bool
+    private typealias BoolErrorMethod = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> Bool
+    private typealias FlagErrorMethod = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> UInt64
+    private typealias ByteErrorMethod = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> UInt8
+
+    /// Created once and kept, like the client in Pulse.
+    private static let client: AnyObject? = {
+        guard dlopen("/System/Library/PrivateFrameworks/PowerUI.framework/PowerUI", RTLD_NOW) != nil,
+              let type = NSClassFromString("PowerUISmartChargeClient") as? NSObject.Type,
+              type.instancesRespond(to: NSSelectorFromString("initWithClientName:")),
+              let allocated = type.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue()
+        else { return nil }
+        return allocated.perform(NSSelectorFromString("initWithClientName:"),
+                                 with: "io.github.novizxc.vorssaint")?.takeUnretainedValue()
+    }()
+
+    private static func implementation<T>(_ client: AnyObject, _ name: String, as _: T.Type) -> (Selector, T)? {
+        let selector = NSSelectorFromString(name)
+        guard client.responds(to: selector),
+              let cls = object_getClass(client),
+              let method = class_getInstanceMethod(cls, selector) else { return nil }
+        return (selector, unsafeBitCast(method_getImplementation(method), to: T.self))
+    }
+
+    private static func read() -> ChargeLimit {
+        var result = ChargeLimit()
+        guard let client else { return result }
+        // Every selector is checked: the private API changes between macOS versions.
+        if let (sel, supported) = implementation(client, "isMCLSupported", as: BoolMethod.self),
+           supported(client, sel),
+           let (enabledSel, enabled) = implementation(client, "isMCLCurrentlyEnabled:", as: FlagErrorMethod.self),
+           enabled(client, enabledSel, nil) == 1,
+           let (limitSel, limit) = implementation(client, "getMCLLimitWithError:", as: ByteErrorMethod.self) {
+            let percent = Int(limit(client, limitSel, nil))
+            if (50..<100).contains(percent) { result.limitPercent = percent }
+        }
+        if let (sel, supported) = implementation(client, "isOBCSupported", as: BoolMethod.self),
+           supported(client, sel),
+           let (engagedSel, engaged) = implementation(client, "isOBCEngaged:", as: BoolErrorMethod.self) {
+            result.optimizedEngaged = engaged(client, engagedSel, nil)
+        }
+        return result
     }
 }
