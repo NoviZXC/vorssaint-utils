@@ -187,20 +187,28 @@ struct ChargeLimit {
     }
 
     private typealias BoolMethod = @convention(c) (AnyObject, Selector) -> Bool
-    private typealias BoolErrorMethod = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> Bool
-    private typealias FlagErrorMethod = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> UInt64
-    private typealias ByteErrorMethod = @convention(c) (AnyObject, Selector, UnsafeMutableRawPointer?) -> UInt8
+    private typealias BoolErrorMethod = @convention(c) (
+        AnyObject, Selector, AutoreleasingUnsafeMutablePointer<NSError?>?) -> Bool
+    private typealias FlagErrorMethod = @convention(c) (
+        AnyObject, Selector, AutoreleasingUnsafeMutablePointer<NSError?>?) -> UInt64
+    private typealias ByteErrorMethod = @convention(c) (
+        AnyObject, Selector, AutoreleasingUnsafeMutablePointer<NSError?>?) -> UInt8
 
-    /// Created once and kept, like the client in Pulse.
-    private static let client: AnyObject? = {
+    private static let clientType: NSObject.Type? = {
         guard dlopen("/System/Library/PrivateFrameworks/PowerUI.framework/PowerUI", RTLD_NOW) != nil,
               let type = NSClassFromString("PowerUISmartChargeClient") as? NSObject.Type,
-              type.instancesRespond(to: NSSelectorFromString("initWithClientName:")),
-              let allocated = type.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue()
+              type.instancesRespond(to: NSSelectorFromString("initWithClientName:")) else { return nil }
+        return type
+    }()
+
+    /// A fresh client per read, as Pulse does, so a dropped connection recovers.
+    private static func makeClient() -> AnyObject? {
+        guard let clientType,
+              let allocated = clientType.perform(NSSelectorFromString("alloc"))?.takeUnretainedValue()
         else { return nil }
         return allocated.perform(NSSelectorFromString("initWithClientName:"),
                                  with: "io.github.novizxc.vorssaint")?.takeUnretainedValue()
-    }()
+    }
 
     private static func implementation<T>(_ client: AnyObject, _ name: String, as _: T.Type) -> (Selector, T)? {
         let selector = NSSelectorFromString(name)
@@ -211,22 +219,27 @@ struct ChargeLimit {
     }
 
     private static func read() -> ChargeLimit {
-        var result = ChargeLimit()
-        guard let client else { return result }
-        // Every selector is checked: the private API changes between macOS versions.
-        if let (sel, supported) = implementation(client, "isMCLSupported", as: BoolMethod.self),
-           supported(client, sel),
-           let (enabledSel, enabled) = implementation(client, "isMCLCurrentlyEnabled:", as: FlagErrorMethod.self),
-           enabled(client, enabledSel, nil) == 1,
-           let (limitSel, limit) = implementation(client, "getMCLLimitWithError:", as: ByteErrorMethod.self) {
-            let percent = Int(limit(client, limitSel, nil))
-            if (50..<100).contains(percent) { result.limitPercent = percent }
+        autoreleasepool {
+            var result = ChargeLimit()
+            guard let client = makeClient() else { return result }
+            // Every selector is checked: the private API changes between macOS versions.
+            var error: NSError?
+            if let (sel, supported) = implementation(client, "isMCLSupported", as: BoolMethod.self),
+               supported(client, sel),
+               let (enabledSel, enabled) = implementation(client, "isMCLCurrentlyEnabled:", as: FlagErrorMethod.self),
+               enabled(client, enabledSel, &error) == 1, error == nil,
+               let (limitSel, limit) = implementation(client, "getMCLLimitWithError:", as: ByteErrorMethod.self) {
+                let percent = Int(limit(client, limitSel, &error))
+                if error == nil, (50..<100).contains(percent) { result.limitPercent = percent }
+            }
+            error = nil
+            if let (sel, supported) = implementation(client, "isOBCSupported", as: BoolMethod.self),
+               supported(client, sel),
+               let (engagedSel, engaged) = implementation(client, "isOBCEngaged:", as: BoolErrorMethod.self) {
+                let isEngaged = engaged(client, engagedSel, &error)
+                result.optimizedEngaged = isEngaged && error == nil
+            }
+            return result
         }
-        if let (sel, supported) = implementation(client, "isOBCSupported", as: BoolMethod.self),
-           supported(client, sel),
-           let (engagedSel, engaged) = implementation(client, "isOBCEngaged:", as: BoolErrorMethod.self) {
-            result.optimizedEngaged = engaged(client, engagedSel, nil)
-        }
-        return result
     }
 }
