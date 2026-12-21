@@ -441,12 +441,16 @@ enum PulseMenuBar {
         let leafBeside = style.leaf && !leafOnIcon
         let fill: SystemBatteryIcon.Colour = systemIcon ? style.fill : .none
         let leafColour = p.leafUsesColour ? PulseColour.nsColor(p.leafColour) : nil
+        // Keep Awake colours the battery's outline and empty part; a red or
+        // yellow fill keeps its colour.
+        let keepAwake = keepAwakeColour()
 
         let scale = NSScreen.main?.backingScaleFactor ?? 2
         let key = [text, p.symbolPosition.rawValue, "\(Int((level * 1000).rounded()))", "\(charging)",
                    "\(externalConnected)", "\(percentInIcon)", fill.rawValue, "\(showsIcon)", "\(leafOnIcon)",
                    "\(leafBeside)", leafColour.flatMap(PulseColour.hex) ?? "-",
-                   fixedInk.flatMap(PulseColour.hex) ?? "label", "\(height)", "\(scale)"]
+                   fixedInk.flatMap(PulseColour.hex) ?? "label", keepAwake == nil ? "-" : KeepAwakeIconTint.current.rawValue,
+                   "\(height)", "\(scale)"]
             .joined(separator: "|") as NSString
         if let cached = cache.object(forKey: key) { return cached }
 
@@ -458,14 +462,14 @@ enum PulseMenuBar {
                 if leafOnIcon, let leaf = PulseDrawing.symbol("leaf.fill", size: 15) {
                     let size = NSSize(width: icon.size.width, height: min(height, icon.size.height + 8))
                     iconGroup.append(Piece(size: size) { rect, ink in
-                        drawLeafOnIcon(icon, leaf: leaf, in: rect, ink: ink, leafColour: leafColour ?? ink)
+                        drawLeafOnIcon(icon, leaf: leaf, in: rect, ink: keepAwake ?? ink, leafColour: leafColour ?? ink)
                     })
                 } else {
-                    iconGroup.append(Piece(size: icon.size) { rect, ink in icon.draw(in: rect, ink: ink) })
+                    iconGroup.append(Piece(size: icon.size) { rect, ink in icon.draw(in: rect, ink: keepAwake ?? ink) })
                 }
             } else if let symbol = PulseDrawing.symbol(fallbackSymbol(level: level, charging: charging), size: 13) {
                 iconGroup.append(Piece(size: symbol.size) { rect, ink in
-                    PulseDrawing.tinted(symbol, ink).draw(in: rect)
+                    PulseDrawing.tinted(symbol, keepAwake ?? ink).draw(in: rect)
                 })
             }
         }
@@ -486,12 +490,12 @@ enum PulseMenuBar {
         let groupWidths = row.map { group in
             group.pieces.map(\.size.width).reduce(0, +) + group.spacing * CGFloat(max(0, group.pieces.count - 1))
         }
-        let width = ceil(groupWidths.reduce(0, +) + 4 * CGFloat(row.count - 1))
+        let width = ceil(groupWidths.reduce(0, +) + groupGap * CGFloat(row.count - 1))
         let image = NSImage(size: NSSize(width: max(1, width), height: height), flipped: false) { _ in
             let ink = fixedInk ?? NSColor.labelColor
             var x: CGFloat = 0
             for (index, group) in row.enumerated() {
-                if index > 0 { x += 4 }
+                if index > 0 { x += groupGap }
                 for (pieceIndex, piece) in group.pieces.enumerated() {
                     if pieceIndex > 0 { x += group.spacing }
                     let rect = NSRect(x: x, y: ((height - piece.size.height) / 2).rounded(),
@@ -502,8 +506,42 @@ enum PulseMenuBar {
             }
             return true
         }
+        if keepAwake != nil && showsIcon && !iconGroup.isEmpty { keepAwakeImages.add(image) }
         cache.setObject(image, forKey: key)
         return image
+    }
+
+    /// The colour Keep Awake gives the battery icon while a session runs: the
+    /// one chosen for Vorssaint's glyph, which then stays hidden.
+    static func keepAwakeColour() -> NSColor? {
+        guard KeepAwakeManager.shared.isActive else { return nil }
+        switch KeepAwakeIconTint.current {
+        case .orange: return .systemOrange
+        case .green: return .systemGreen
+        case .blue: return .systemBlue
+        case .purple: return .systemPurple
+        case .pink: return .systemPink
+        case .none: return nil
+        }
+    }
+
+    /// The labels drawn with Keep Awake's colour, to recognise them in a title.
+    private static let keepAwakeImages = NSHashTable<NSImage>.weakObjects()
+
+    /// Whether `title` (the status item's) really shows a battery in Keep
+    /// Awake's colour, so Vorssaint's glyph needn't come back to show the
+    /// session. Looking at what was drawn, not at the settings, keeps a session
+    /// from going unseen whenever the battery isn't there.
+    static func showsKeepAwake(in title: NSAttributedString?) -> Bool {
+        guard let title, title.length > 0, keepAwakeColour() != nil else { return false }
+        var found = false
+        title.enumerateAttribute(.attachment, in: NSRange(location: 0, length: title.length)) { value, _, stop in
+            if let image = (value as? NSTextAttachment)?.image, keepAwakeImages.contains(image) {
+                found = true
+                stop.pointee = true
+            }
+        }
+        return found
     }
 
     /// Whether the menu bar text shows the battery temperature, which Vorssaint
@@ -519,6 +557,11 @@ enum PulseMenuBar {
         image(percent: percent, isCharging: isCharging, externalConnected: externalConnected,
               height: readable ? 22 : 20, ink: .white)
     }
+
+    /// Between the battery and the text: wide enough that the visible gap matches
+    /// the one between separate menu bar items (about 20 pt at 2x, measured),
+    /// since the battery and the symbols carry a little transparent margin.
+    private static let groupGap: CGFloat = 16
 
     /// The text split where a day goes inside a calendar or a small calendar
     /// goes before the date.

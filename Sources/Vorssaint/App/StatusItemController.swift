@@ -354,6 +354,7 @@ final class StatusItemController {
     private var currentKeepAwakeSignal: Bool {
         MenuBarSpacingSupport.keepAwakeSignals(active: KeepAwakeManager.shared.isActive,
                                                tint: .current, style: .current)
+            && !PulseMenuBar.showsKeepAwake(in: statusItem?.button?.attributedTitle) // Personal build: the battery shows it.
     }
 
     /// Whether a running Keep Awake session brings back the glyph the

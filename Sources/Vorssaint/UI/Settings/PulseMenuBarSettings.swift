@@ -150,6 +150,9 @@ struct PulseMenuBarSettingsCard: View {
                 }
                 .help("Off, the leaf matches the menu bar's text.")
             }
+            note("While Keep Awake runs, the battery takes the colour chosen for Keep Awake's icon "
+                + "(Keep Awake settings), and Vorssaint's own icon stays hidden. With no colour chosen, "
+                + "Vorssaint's icon shows the session instead.")
             Toggle("Show charge relative to the charge limit", isOn: $relativeToLimit)
                 .help("With an 80% limit, a battery charged to the limit shows 100% and one at 40% shows 50%.")
             if shownTokens.isEmpty {
