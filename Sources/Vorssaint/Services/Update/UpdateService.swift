@@ -100,6 +100,15 @@ final class UpdateService: ObservableObject {
     // MARK: - Check
 
     func check(manual: Bool) {
+        // Personal build: official releases would install over it, so updates
+        // come only from the local rebuild job (see PersonalUpdate).
+        if PersonalUpdate.isActive {
+            if manual { PersonalUpdate.runNow() }
+            state = .idle
+            availableNotes = nil
+            lastChecked = Date()
+            return
+        }
         if AppInfo.isDeveloperBuild {
             // No real update target; reflect the simulation default so the
             // notification UI can be exercised locally.

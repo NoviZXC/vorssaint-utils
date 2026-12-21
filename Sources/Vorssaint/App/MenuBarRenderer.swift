@@ -1090,6 +1090,13 @@ enum MenuBarRenderer {
                                           externalConnected: Bool,
                                           warning: BatteryWarning,
                                           style: MenuBarBlockStyle) -> NSImage {
+        // Personal build: macOS's own battery icon, as in Pulse.
+        if let systemIcon = SystemBatteryIcon.menuBarImage(percent: percent,
+                                                           isCharging: isCharging,
+                                                           externalConnected: externalConnected,
+                                                           height: style == .readable ? 22 : 20) {
+            return systemIcon
+        }
         let clampedPercent = max(0, min(100, percent))
         let cacheKey = "battery|\(clampedPercent)|\(isCharging)|\(externalConnected)|\(warning)|\(style)" as NSString
         if let cached = blockImageCache.object(forKey: cacheKey) { return cached }
