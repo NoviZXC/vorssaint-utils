@@ -125,13 +125,16 @@ struct MenuPanelView: View {
         .onReceive(NotificationCenter.default.publisher(for: .menuPanelWillShow)) { _ in
             syncMonitorSampling()
         }
+        .onReceive(NotificationCenter.default.publisher(for: .pulsePowerLayoutChanged)) { _ in
+            syncPulseSampling() // Personal build.
+        }
         .onDisappear {
             if !panelFocus.isSwitchingMetricAnchor {
                 SystemMonitor.shared.setMenuPanelNeeds(.none)
             }
         }
         .onChange(of: monitorNeeds) { _, _ in
-            syncMonitorSampling()
+            syncPulseSampling() // Personal build.
         }
         .onChange(of: updates.state) { _, state in
             if !state.showsMenuPanelBanner {
@@ -146,6 +149,12 @@ struct MenuPanelView: View {
         }
     }
 
+    /// Personal build: the Power tab's needs can change from Settings, and a
+    /// closed panel must not start sampling for it.
+    private func syncPulseSampling() {
+        if notchSize != nil || panelFocus.popoverIsVisible { syncMonitorSampling() }
+    }
+
     private var monitorNeeds: SystemMonitorPanelNeeds {
         if let selectedMetric {
             return selectedMetric.monitorNeeds
@@ -154,7 +163,7 @@ struct MenuPanelView: View {
         case .system: return SystemMonitorPanelNeeds(system: true)
         case .network: return SystemMonitorPanelNeeds(network: true)
         case .disk: return SystemMonitorPanelNeeds(disk: true)
-        case .power: return SystemMonitorPanelNeeds(power: true, powerCard: true)
+        case .power: return PulsePowerLayout.current.monitorNeeds // Personal build.
         default: return .none
         }
     }
@@ -337,7 +346,7 @@ struct MenuPanelView: View {
             }
         case .network: if showNetwork { NetworkSection(collapsible: collapsible) }
         case .disk: if showDisk { DiskSection(collapsible: collapsible) }
-        case .power: if showPower { PowerSection(collapsible: collapsible) }
+        case .power: if showPower { PulsePowerSection(collapsible: collapsible) } // Personal build: as Pulse's panel.
         case .fanControl:
             // The popover retains its host after closing; detach the curve editor
             // so cooling heartbeats cannot keep laying out an unseen panel.

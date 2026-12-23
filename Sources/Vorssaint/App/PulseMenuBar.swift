@@ -491,20 +491,26 @@ enum PulseMenuBar {
             group.pieces.map(\.size.width).reduce(0, +) + group.spacing * CGFloat(max(0, group.pieces.count - 1))
         }
         let width = ceil(groupWidths.reduce(0, +) + groupGap * CGFloat(row.count - 1))
-        let image = NSImage(size: NSSize(width: max(1, width), height: height), flipped: false) { _ in
-            let ink = fixedInk ?? NSColor.labelColor
-            var x: CGFloat = 0
-            for (index, group) in row.enumerated() {
-                if index > 0 { x += groupGap }
-                for (pieceIndex, piece) in group.pieces.enumerated() {
-                    if pieceIndex > 0 { x += group.spacing }
-                    let rect = NSRect(x: x, y: ((height - piece.size.height) / 2).rounded(),
-                                      width: piece.size.width, height: piece.size.height)
-                    piece.draw(rect, ink)
-                    x += piece.size.width
+        func label(_ ink: NSColor) -> NSImage {
+            NSImage(size: NSSize(width: max(1, width), height: height), flipped: false) { _ in
+                var x: CGFloat = 0
+                for (index, group) in row.enumerated() {
+                    if index > 0 { x += groupGap }
+                    for (pieceIndex, piece) in group.pieces.enumerated() {
+                        if pieceIndex > 0 { x += group.spacing }
+                        let rect = NSRect(x: x, y: ((height - piece.size.height) / 2).rounded(),
+                                          width: piece.size.width, height: piece.size.height)
+                        piece.draw(rect, ink)
+                        x += piece.size.width
+                    }
                 }
+                return true
             }
-            return true
+        }
+        let image = label(fixedInk ?? .labelColor)
+        let leafIsColoured = leafColour != nil && (leafOnIcon || leafBeside)
+        if fixedInk == nil && fill == .none && !leafIsColoured && !(keepAwake != nil && showsIcon) {
+            templates.setObject(label(.black), forKey: image)
         }
         if keepAwake != nil && showsIcon && !iconGroup.isEmpty { keepAwakeImages.add(image) }
         cache.setObject(image, forKey: key)
@@ -523,6 +529,42 @@ enum PulseMenuBar {
         case .pink: return .systemPink
         case .none: return nil
         }
+    }
+
+    /// For each label drawn only in the menu bar's text colour, the same label as
+    /// a mask that macOS can tint and, on an inactive display, dim.
+    private static let templates = NSMapTable<NSImage, NSImage>.weakToStrongObjects()
+    private static var lastTemplate: (label: NSImage, glyph: NSImage?, image: NSImage)?
+
+    /// One template image with `glyph` and the label in `title`, or nil when the
+    /// title has anything else or something is coloured.
+    static func template(for title: NSAttributedString, after glyph: NSImage?) -> NSImage? {
+        var label: NSImage?
+        var count = 0
+        title.enumerateAttribute(.attachment, in: NSRange(location: 0, length: title.length)) { value, _, _ in
+            guard let attachment = value as? NSTextAttachment else { return }
+            count += 1
+            label = attachment.image
+        }
+        let rest = title.string.replacingOccurrences(of: "\u{FFFC}", with: "").trimmingCharacters(in: .whitespaces)
+        guard count == 1, rest.isEmpty, title.string.filter({ $0 == "\u{FFFC}" }).count == 1,
+              let label, let mask = templates.object(forKey: label),
+              glyph?.isTemplate != false else { return nil }
+        if let lastTemplate, lastTemplate.label === label, lastTemplate.glyph === glyph { return lastTemplate.image }
+        let lead = glyph.map { $0.size.width + 8 } ?? 0
+        let size = NSSize(width: lead + mask.size.width, height: max(mask.size.height, glyph?.size.height ?? 0))
+        let image = NSImage(size: size, flipped: false) { rect in
+            if let glyph {
+                glyph.draw(in: NSRect(x: 0, y: (rect.height - glyph.size.height) / 2,
+                                      width: glyph.size.width, height: glyph.size.height))
+            }
+            mask.draw(in: NSRect(x: lead, y: (rect.height - mask.size.height) / 2,
+                                 width: mask.size.width, height: mask.size.height))
+            return true
+        }
+        image.isTemplate = true
+        lastTemplate = (label, glyph, image)
+        return image
     }
 
     /// The labels drawn with Keep Awake's colour, to recognise them in a title.
@@ -680,7 +722,7 @@ enum PulseMenuBar {
 enum BatteryReadings {
     private static let lock = NSLock()
     private static var temperature: (value: Double?, at: Date)?
-    private static var time: (minutes: Int?, calculating: Bool, at: Date)?
+    private static var time: (minutes: Int?, calculating: Bool, charging: Bool, at: Date)?
 
     /// The battery's own sensor, in °C (AppleSmartBattery reports hundredths).
     static func temperatureCelsius() -> Double? {
@@ -702,11 +744,12 @@ enum BatteryReadings {
     }
 
     /// macOS's estimate: to empty on battery, to full while charging.
-    static func timeRemaining() -> (minutes: Int?, calculating: Bool) {
+    static func timeRemaining(charging expected: Bool? = nil) -> (minutes: Int?, calculating: Bool) {
         lock.lock(); defer { lock.unlock() }
-        if let time, Date().timeIntervalSince(time.at) < 10 { return (time.minutes, time.calculating) }
+        if let time, Date().timeIntervalSince(time.at) < 10, expected == nil || expected == time.charging { return (time.minutes, time.calculating) }
         var minutes: Int?
         var calculating = false
+        var isCharging = false
         if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
            let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
             for source in sources {
@@ -714,13 +757,14 @@ enum BatteryReadings {
                         as? [String: Any],
                       description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
                 let charging = description[kIOPSIsChargingKey] as? Bool ?? false
+                isCharging = charging
                 let key = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
                 if let value = description[key] as? Int {
                     if value < 0 { calculating = true } else { minutes = value }
                 }
             }
         }
-        time = (minutes, calculating, Date())
+        time = (minutes, calculating, isCharging, Date())
         return (minutes, calculating)
     }
 }

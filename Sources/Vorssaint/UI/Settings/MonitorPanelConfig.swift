@@ -159,6 +159,10 @@ struct MonitorPanelConfig: View {
             itemTile(l10n.s.monitorItemDiskSMART, symbol: "heart.text.square", value: $diskSMART, available: available)
             itemTile(l10n.s.monitorItemDiskProtection, symbol: "shield", value: $diskProtection, available: available)
             itemTile(l10n.s.monitorItemDiskTools, symbol: "wrench.and.screwdriver", value: $diskTools, available: available)
+        case .power where tiles: // Personal build: the Power tab is Pulse's panel.
+            Text("Choose what the Power tab shows in Settings → Menu bar.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
         case .power:
             itemTile(l10n.s.powerSystem, symbol: "bolt", value: $pwrSystem, available: available,
                      options: AnyView(chartOption($graphPower)), summary: chartSummary(graphPower))

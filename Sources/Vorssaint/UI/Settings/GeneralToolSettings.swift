@@ -17,6 +17,7 @@ struct GeneralToolSettings: View {
             VStack(alignment: .leading, spacing: 20) {
                 switch anchor {
                 case .panelConfiguration:
+                    PulseMenuBarSettingsCard() // Personal build: Pulse's menu bar options.
                     SettingsCard(title: l10n.s.menuBarSection) {
                         Text(text.panelIntro)
                             .font(.callout)
@@ -34,6 +35,7 @@ struct GeneralToolSettings: View {
                         }
                     }
                     .settingsSectionAnchor(.panelConfiguration, cornerRadius: 16)
+                    PulsePowerSettingsCard() // Personal build: the Power tab's blocks.
                 case .mixer:
                     MixerSection(settingsMode: true)
                         .settingsSectionAnchor(.mixer, cornerRadius: 16)

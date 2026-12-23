@@ -33,6 +33,9 @@ final class StatusItemController {
     /// Last combination applied by updateIconAppearance, so refresh ticks
     /// don't re-render an unchanged icon every 2 seconds.
     private var lastIconStateKey = ""
+    /// Personal build: the image standing in for the glyph and title, and the glyph it covers.
+    private var pulseTemplate: NSImage?
+    private var pulseCoveredImage: NSImage?
     /// Mirrors only the island's fullscreen presentation state. A notification
     /// avoids loading NotchService when its feature was never installed.
     private(set) var islandHiddenInFullscreen = false
@@ -106,7 +109,11 @@ final class StatusItemController {
         let imageRect = cell.imageRect(forBounds: button.bounds)
         guard imageRect.minX.isFinite, imageRect.maxX.isFinite else { return button.bounds }
         let minX = max(button.bounds.minX, imageRect.minX)
-        let maxX = min(button.bounds.maxX, imageRect.maxX)
+        var maxX = min(button.bounds.maxX, imageRect.maxX)
+        // Personal build: Pulse's image also holds the label after the glyph.
+        if image === pulseTemplate, let glyph = pulseCoveredImage, glyph !== Self.emptyStatusImage {
+            maxX = min(maxX, minX + glyph.size.width)
+        }
         guard maxX > minX else { return button.bounds }
         return NSRect(x: minX,
                       y: button.bounds.minY,
@@ -391,6 +398,7 @@ final class StatusItemController {
     /// AFTER refresh() writes it — refresh() calls this at its end.
     private func updateIconAppearance() {
         guard let button = statusItem?.button else { return }
+        defer { applyPulseTemplate(to: button) } // Personal build.
         let defaults = UserDefaults.standard
         let updateAvailable: Bool
         if case .available = UpdateService.shared.state {
@@ -452,6 +460,25 @@ final class StatusItemController {
             button.image = BlackHoleGlyph.micMutedImage(over: stateImage) ?? stateImage
         } else {
             button.image = stateImage
+        }
+    }
+
+    /// Personal build: macOS dims template images in the menu bar of a display
+    /// that isn't active, but not images inside the title. While the title is
+    /// only Pulse's label in the menu bar's own colour, one template image shows
+    /// it (after the glyph, when that shows) and the title stays set but unseen.
+    private func applyPulseTemplate(to button: NSStatusBarButton) {
+        if button.image !== pulseTemplate || pulseTemplate == nil { pulseCoveredImage = button.image }
+        let glyph = pulseCoveredImage === Self.emptyStatusImage ? nil : pulseCoveredImage
+        let readingClicks = UserDefaults.standard.bool(forKey: DefaultsKey.menuBarReadingClicks)
+        if !readingClicks, let template = PulseMenuBar.template(for: button.attributedTitle, after: glyph) {
+            pulseTemplate = template
+            if button.image !== template { button.image = template }
+            if button.imagePosition != .imageOnly { button.imagePosition = .imageOnly }
+        } else if pulseTemplate != nil {
+            pulseTemplate = nil
+            button.image = pulseCoveredImage
+            button.imagePosition = button.attributedTitle.length == 0 ? .imageOnly : .imageLeading
         }
     }
 
@@ -669,7 +696,7 @@ final class StatusItemController {
             if !MenuBarSpacingSupport.metricTitleMatches(full, current: button.attributedTitle) {
                 button.attributedTitle = full
             }
-            if button.imagePosition != .imageLeading {
+            if button.imagePosition != .imageLeading, pulseTemplate == nil {
                 button.imagePosition = .imageLeading
             }
             // The runs were measured against the countdown-and-metrics title;

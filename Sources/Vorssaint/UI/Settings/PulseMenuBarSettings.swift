@@ -11,6 +11,7 @@ import SwiftUI
 struct PulseMenuBarSettingsCard: View {
     @ObservedObject private var monitor = SystemMonitor.shared
     @AppStorage(DefaultsKey.menuBarBattery) private var batteryInMenuBar = false
+    @AppStorage(DefaultsKey.menuBarHideIconWithMetrics) private var hideIconWithMetrics = false
     @AppStorage(DefaultsKey.menuBarBatteryTemperature) private var batteryTemperatureInMenuBar = false
     @AppStorage(DefaultsKey.menuBarCombineTemperatures) private var combineTemperatures = true
     @AppStorage(PulseMenuBarKey.format) private var format = PulseMenuBarToken.defaultFormat
@@ -28,10 +29,18 @@ struct PulseMenuBarSettingsCard: View {
     @State private var draggingToken: PulseMenuBarToken?
 
     var body: some View {
-        SettingsCard(title: "Battery in the menu bar (Pulse)") {
-            if !batteryInMenuBar {
-                note("Turn on Battery above to show this in the menu bar.")
-            } else if batteryTemperatureInMenuBar && combineTemperatures {
+        SettingsCard(title: "Battery and menu bar icon") {
+            SettingsRow(symbol: "battery.75percent", title: "Show the battery in the menu bar") {
+                Toggle("Show the battery in the menu bar", isOn: $batteryInMenuBar).labelsHidden()
+            }
+            SettingsRow(symbol: nil, title: "Hide Vorssaint's icon",
+                        caption: "Only the battery stays, and clicking it opens the panel. The icon comes back "
+                            + "by itself when there's an update or the microphone is muted.") {
+                Toggle("Hide Vorssaint's icon", isOn: $hideIconWithMetrics)
+                    .labelsHidden()
+            }
+            Divider()
+            if batteryTemperatureInMenuBar && combineTemperatures {
                 note("Battery temperature is on with combined temperatures, so the menu bar shows "
                     + "\"BAT\" text instead of this. Turn one of them off, or add Temperature here.")
             }
@@ -95,7 +104,7 @@ struct PulseMenuBarSettingsCard: View {
                 }
             }
             if shownTokens.contains(where: \.isDate) {
-                Toggle("Show a calendar icon", isOn: $dateIcon)
+                optionToggle("Show a calendar icon", isOn: $dateIcon)
                     .help("With Day shown, the day goes inside the calendar; otherwise a small calendar goes before the date.")
             }
             note("Click an item to add it to the menu bar or remove it. Drag a shown item to change "
@@ -103,57 +112,72 @@ struct PulseMenuBarSettingsCard: View {
 
             Divider()
 
-            Toggle("Show battery icon", isOn: showIcon)
+            optionToggle("Show battery icon", isOn: showIcon)
                 .disabled(shownTokens.isEmpty)
-            Picker("Show charge %", selection: $chargeVisibility) {
-                Text("Always").tag(PulseChargeVisibility.always)
-                Text("Only when plugged in").tag(PulseChargeVisibility.pluggedIn)
-                Text("Only on battery").tag(PulseChargeVisibility.onBattery)
+            option("Show charge %") {
+                Picker("Show charge %", selection: $chargeVisibility) {
+                    Text("Always").tag(PulseChargeVisibility.always)
+                    Text("Only when plugged in").tag(PulseChargeVisibility.pluggedIn)
+                    Text("Only on battery").tag(PulseChargeVisibility.onBattery)
+                }
+                .labelsHidden()
+                .fixedSize()
             }
             .help("Applies to Charge % in the menu bar text and to the percentage inside the icon.")
             if showsIcon {
                 if SystemBatteryIcon.isAvailable {
-                    Toggle("Show percentage inside the icon", isOn: $percentInIcon)
+                    optionToggle("Show percentage inside the icon", isOn: $percentInIcon)
                         .help("Writes the charge inside the icon, as macOS does. "
                             + "Remove Charge % from the menu bar text to show it only there.")
                 }
                 if !shownTokens.isEmpty {
-                    Picker("Position", selection: iconSide) {
-                        Text("Left of the text").tag(PulseSymbolPosition.left)
-                        Text("Right of the text").tag(PulseSymbolPosition.right)
+                    option("Position") {
+                        Picker("Position", selection: iconSide) {
+                            Text("Left of the text").tag(PulseSymbolPosition.left)
+                            Text("Right of the text").tag(PulseSymbolPosition.right)
+                        }
+                        .pickerStyle(.segmented)
+                        .labelsHidden()
+                        .fixedSize()
                     }
-                    .pickerStyle(.segmented)
                 }
                 if SystemBatteryIcon.isAvailable {
-                    Picker("Colour", selection: $colouring) {
-                        Text("Match macOS").tag(PulseBatteryColouring.macOS)
-                        Text("By charge level").tag(PulseBatteryColouring.chargeLevel)
+                    option("Colour") {
+                        Picker("Colour", selection: $colouring) {
+                            Text("Match macOS").tag(PulseBatteryColouring.macOS)
+                            Text("By charge level").tag(PulseBatteryColouring.chargeLevel)
+                        }
+                        .labelsHidden()
+                        .fixedSize()
                     }
                     .help("Match macOS turns the battery red when nearly empty. By charge level also "
                         + "turns it yellow at \(Int(PulseMenuBar.lowLevel * 100))% or less, on battery.")
                 }
             }
-            Picker("Low Power Mode", selection: $lowPowerIndicator) {
-                Text("Yellow battery (like macOS)").tag(PulseLowPowerIndicator.yellow)
-                Text("Leaf beside the battery").tag(PulseLowPowerIndicator.leaf)
-                Text("Leaf on the battery").tag(PulseLowPowerIndicator.leafOnBattery)
-                Text("Nothing").tag(PulseLowPowerIndicator.none)
+            option("Low Power Mode") {
+                Picker("Low Power Mode", selection: $lowPowerIndicator) {
+                    Text("Yellow battery (like macOS)").tag(PulseLowPowerIndicator.yellow)
+                    Text("Leaf beside the battery").tag(PulseLowPowerIndicator.leaf)
+                    Text("Leaf on the battery").tag(PulseLowPowerIndicator.leafOnBattery)
+                    Text("Nothing").tag(PulseLowPowerIndicator.none)
+                }
+                .labelsHidden()
+                .fixedSize()
             }
             .help("How the menu bar shows that Low Power Mode is on.")
             if lowPowerIndicator == .leaf || lowPowerIndicator == .leafOnBattery {
-                HStack {
-                    Toggle("Colour the leaf", isOn: $leafUsesColour)
-                    Spacer()
+                option("Colour the leaf") {
                     ColorPicker("Leaf colour", selection: leafColourBinding, supportsOpacity: false)
                         .labelsHidden()
                         .disabled(!leafUsesColour)
+                    Toggle("Colour the leaf", isOn: $leafUsesColour).labelsHidden()
                 }
                 .help("Off, the leaf matches the menu bar's text.")
             }
             note("While Keep Awake runs, the battery takes the colour chosen for Keep Awake's icon "
                 + "(Keep Awake settings), and Vorssaint's own icon stays hidden. With no colour chosen, "
                 + "Vorssaint's icon shows the session instead.")
-            Toggle("Show charge relative to the charge limit", isOn: $relativeToLimit)
+            optionToggle("Show charge relative to the charge limit", isOn: $relativeToLimit)
                 .help("With an 80% limit, a battery charged to the limit shows 100% and one at 40% shows 50%.")
             if shownTokens.isEmpty {
                 note("The icon always shows while there's no menu bar text.")
@@ -164,6 +188,7 @@ struct PulseMenuBarSettingsCard: View {
                 } ?? "No charge limit is set, so the real charge is shown.")
             }
         }
+        .toggleStyle(.switch)
         .onAppear {
             if symbolPosition != .none { lastIconSide = symbolPosition }
         }
@@ -189,6 +214,19 @@ struct PulseMenuBarSettingsCard: View {
                                 chargeVisibility: chargeVisibility, lowPowerIndicator: lowPowerIndicator,
                                 colouring: colouring, leafUsesColour: leafUsesColour, leafColour: leafColour,
                                 relativeToLimit: relativeToLimit, dateIcon: dateIcon)
+    }
+
+    /// The name on the left and its control on the right, as in the other cards.
+    private func option<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
+        HStack(spacing: 8) {
+            Text(title)
+            Spacer(minLength: 12)
+            control()
+        }
+    }
+
+    private func optionToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        option(title) { Toggle(title, isOn: isOn).labelsHidden() }
     }
 
     private func note(_ text: String) -> some View {
