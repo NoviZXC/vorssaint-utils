@@ -47,6 +47,7 @@ struct SystemSection: View {
     @AppStorage(DefaultsKey.monitorSysAlerts) private var sysAlerts = true
     @AppStorage(DefaultsKey.monitorSysUptime) private var sysUptime = true
     @AppStorage(DefaultsKey.monitorSysConnectedDevices) private var sysConnectedDevices = true
+    @AppStorage(PulseFanGraph.key) private var sysFanGraph = true // Personal build.
     @AppStorage(DefaultsKey.panelSystemOrder) private var systemOrderRaw = ""
     @State private var draggingBlock: Block?
 
@@ -91,7 +92,7 @@ struct SystemSection: View {
 
     /// Card subsections, in order, filtered by the per-item toggles (and whether a
     /// battery exists). Drives divider interleaving so only rendered blocks get one.
-    private enum Block: String, PanelOrderItem { case temps, usage, memory, alerts, uptime, connectedDevices }
+    private enum Block: String, PanelOrderItem { case temps, fan, usage, memory, alerts, uptime, connectedDevices }
 
     // Hub availability per metric family: an unavailable metric leaves the
     // card entirely, including the edit-mode hidden rows.
@@ -114,6 +115,7 @@ struct SystemSection: View {
     private func isBlockAvailable(_ block: Block) -> Bool {
         switch block {
         case .temps, .usage: return cpuAvailable || gpuAvailable
+        case .fan: return PulseFanGraph.isAvailable
         case .memory: return memoryAvailable
         case .connectedDevices: return AppFeature.connectedDevices.isAvailable
         case .alerts, .uptime: return true
@@ -138,6 +140,7 @@ struct SystemSection: View {
     private func isVisible(_ block: Block) -> Bool {
         switch block {
         case .temps: return sysTemps
+        case .fan: return sysFanGraph
         case .usage: return usageVisible
         case .memory: return sysMemory
         case .alerts: return sysAlerts
@@ -150,6 +153,7 @@ struct SystemSection: View {
         PanelLayout.resetItemOrder(key: DefaultsKey.panelSystemOrder)
         systemOrderRaw = ""
         sysTemps = true
+        sysFanGraph = true
         sysCPU = true
         sysCPUCores = true
         sysGPU = true
@@ -163,6 +167,7 @@ struct SystemSection: View {
     private func blockContent(_ block: Block, editing: Bool) -> some View {
         switch block {
         case .temps: temperatureGrid(editing: editing)
+        case .fan: fanGraph(editing: editing)
         case .usage: usageRows(editing: editing)
         case .memory: memoryRows(editing: editing)
         case .alerts: alertRows(editing: editing)
@@ -295,6 +300,21 @@ struct SystemSection: View {
     private func breakdownValue(_ row: ProcessUsage, for kind: BreakdownKind) -> String {
         kind == .memory ? formatMemory(UInt64(row.value))
                         : String(format: "%.1f%%", locale: MetricFormat.locale, row.value)
+    }
+
+    // MARK: Fan against temperature (personal build)
+
+    @ViewBuilder
+    private func fanGraph(editing: Bool) -> some View {
+        if !sysFanGraph {
+            PanelHiddenItemRow(title: PulseFanGraph.title, systemImage: "fanblades", isVisible: $sysFanGraph)
+        } else {
+            PulseFanGraphView(snapshot: monitor.snapshot, unit: displayTemperatureUnit) {
+                if editing {
+                    PanelInlineHideButton(isVisible: $sysFanGraph)
+                }
+            }
+        }
     }
 
     // MARK: Temperatures

@@ -80,6 +80,9 @@ struct SystemSnapshot {
     var diskWriteHistory: [Double] = []    // bytes/sec
     var systemPowerHistory: [Double] = []  // watts
     var batteryHistory: [Double] = []      // 0...1 charge level
+    // Personal build: PulseFanGraph. Pushed together, so both share one time axis.
+    var fanGraphSpeeds: [Double] = []       // RPM of the fastest fan
+    var fanGraphTemperatures: [Double] = [] // °C
 }
 
 /// What parts of the menu panel are actually visible right now. The popover can
@@ -227,6 +230,8 @@ final class SystemMonitor: ObservableObject {
     private var diskWriteHistory: MetricHistory
     private var powerHistory: MetricHistory
     private var batteryHistory: MetricHistory
+    private var fanGraphSpeeds: MetricHistory
+    private var fanGraphTemperatures: MetricHistory
     private var powerSourceRunLoopSource: CFRunLoopSource?
 
     private init() {
@@ -240,6 +245,8 @@ final class SystemMonitor: ObservableObject {
         diskWriteHistory = MetricHistory(capacity: historyCapacity)
         powerHistory = MetricHistory(capacity: historyCapacity)
         batteryHistory = MetricHistory(capacity: historyCapacity)
+        fanGraphSpeeds = MetricHistory(capacity: historyCapacity)
+        fanGraphTemperatures = MetricHistory(capacity: historyCapacity)
         if PowerSampler.hasInternalBattery {
             installPowerSourceObserver()
         }
@@ -604,6 +611,11 @@ final class SystemMonitor: ObservableObject {
             plan.needFanSpeed = fullMonitorVisible || menuPanelNeeds.fanSpeed
                 || defaults.bool(forKey: DefaultsKey.menuBarFanSpeed)
             plan.needFanSpeedMenuBar = defaults.bool(forKey: DefaultsKey.menuBarFanSpeed)
+            if menuPanelNeeds.system, PulseFanGraph.isShown(defaults), // Personal build.
+               defaults.bool(forKey: AppFeature.monitorCPU.availabilityKey) {
+                plan.needFanSpeed = true
+                plan.needCPUTemperature = true
+            }
         }
         // The island preview in Settings shows the device card too; the
         // panel's System card reads USB only for its device row's count.
@@ -942,6 +954,12 @@ final class SystemMonitor: ObservableObject {
                     if let speeds = self.readFanSpeeds() {
                         self.lastFanSpeeds = speeds
                         self.missedFanSpeedSamples = 0
+                        // Personal build: only with a temperature read on this same tick.
+                        if let speed = speeds.max(), let temperature = self.cpuTemperatureCache,
+                           temperature.updatedAt == now {
+                            self.fanGraphSpeeds.push(speed)
+                            self.fanGraphTemperatures.push(temperature.value)
+                        }
                     } else if self.missedFanSpeedSamples < 3 {
                         self.missedFanSpeedSamples += 1
                     } else {
@@ -978,6 +996,9 @@ final class SystemMonitor: ObservableObject {
                 ? self.powerHistory.publishedValues(whileVisible: foregroundSampling) : []
             next.batteryHistory = plan.needPower
                 ? self.batteryHistory.publishedValues(whileVisible: foregroundSampling) : []
+            let fanGraph = plan.needFanSpeed && plan.needCPUTemperature && foregroundSampling
+            next.fanGraphSpeeds = self.fanGraphSpeeds.publishedValues(whileVisible: fanGraph)
+            next.fanGraphTemperatures = self.fanGraphTemperatures.publishedValues(whileVisible: fanGraph)
 
             DispatchQueue.main.async {
                 // Skip pure carry-over publishes (nothing sampled, same plan,

@@ -503,17 +503,6 @@ private struct PulseFanRow: View {
     let speeds: [Double]
     let cpu: String?
 
-    /// The fans' limits don't change, so they are read once.
-    private static let ranges: [ClosedRange<Double>?] = {
-        guard let client = SMCClient() else { return [] }
-        return (0..<SystemMonitor.fanTelemetryCount).map { index in
-            guard let low = client.key(named: "F\(index)Mn").flatMap(client.readValue),
-                  let high = client.key(named: "F\(index)Mx").flatMap(client.readValue),
-                  low >= 0, high > low else { return nil }
-            return low...high
-        }
-    }()
-
     var body: some View {
         let index = speeds.indices.max { speeds[$0] < speeds[$1] } ?? 0
         let rpm = speeds.indices.contains(index) ? speeds[index] : 0
@@ -526,7 +515,7 @@ private struct PulseFanRow: View {
                     .foregroundStyle(.secondary)
             }
             .monospacedDigit()
-            if let range = Self.ranges.indices.contains(index) ? Self.ranges[index] : nil {
+            if let range = PulseFanGraph.ranges.indices.contains(index) ? PulseFanGraph.ranges[index] : nil {
                 let fraction = (rpm - range.lowerBound) / (range.upperBound - range.lowerBound)
                 PulseBar(fraction: fraction, tint: fraction < 0.4 ? .green : fraction < 0.75 ? .orange : .red)
                 HStack {
