@@ -72,6 +72,7 @@ struct MenuPanelView: View {
     @ObservedObject private var updates = UpdateService.shared
     @ObservedObject private var panelFocus = MenuPanelFocus.shared
     @ObservedObject private var features = FeatureRuntime.shared
+    @ObservedObject private var phone = PulsePhoneBattery.shared // Personal build.
     @Environment(\.colorScheme) private var colorScheme
     @AppStorage(DefaultsKey.monitorShowMixer) private var showMixer = true
     @AppStorage(DefaultsKey.monitorShowSystem) private var showSystem = true
@@ -297,7 +298,7 @@ struct MenuPanelView: View {
         let bannerHeight = updates.state.showsMenuPanelBanner
             ? (max(updateBannerHeight, 48) + 12)
             : 0
-        return 180 + bannerHeight
+        return 180 + bannerHeight + PulsePhoneLine.height // Personal build: the iPhone's line.
     }
 
     private var estimatedNavigableContentHeight: CGFloat {
@@ -485,6 +486,7 @@ struct MenuPanelView: View {
         .frame(maxWidth: .infinity)
         .frame(height: 30)
         .padding(.top, 4)
+        .pulsePhoneLine(shown: notchSize == nil) // Personal build.
     }
 
     private func footerButton(_ title: String, systemImage: String,

@@ -863,7 +863,7 @@ final class SystemMonitor: ObservableObject {
 
             if plan.needPower, let powerSampler = self.powerSampler {
                 if take(plan.powerKind) {
-                    let power = powerSampler.sample()
+                    let power = PulseBatteryTimeKeeper.shared.apply(to: powerSampler.sample()) // Personal build.
                     self.lastPowerReading = power
                     next.power = power
                     if let watts = power.systemWatts { self.powerHistory.push(watts) }

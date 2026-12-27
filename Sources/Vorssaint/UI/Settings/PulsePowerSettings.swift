@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 NoviZXC
-// Adapted from Pulse 1.1 (https://github.com/NoviZXC/pulse). Personal build,
+// Adapted from Pulse (https://github.com/NoviZXC/pulse). Personal build,
 // not part of upstream Vorssaint.
 
 import SwiftUI
@@ -8,6 +8,9 @@ import SwiftUI
 /// The Power tab's blocks beside a live preview, as in Pulse's Panel settings.
 struct PulsePowerSettingsCard: View {
     @AppStorage(PulsePowerLayout.key) private var stored = PulsePowerLayout.standard.stored
+    @AppStorage(PulseDoubleBarStyle.key) private var doubleBarStyle = PulseDoubleBarStyle.split
+    @AppStorage(PulsePanelCircles.key) private var storedCircles = PulsePanelCircles.standard.stored
+    @AppStorage(PulsePhoneBattery.enabledKey) private var showPhone = true
     @AppStorage(DefaultsKey.monitorShowPower) private var showPower = true
     @State private var windowVisible = false
     @State private var monitoring = false
@@ -56,6 +59,44 @@ struct PulsePowerSettingsCard: View {
                 .fixedSize(horizontal: false, vertical: true)
             Button("Restore Default") { stored = PulsePowerLayout.standard.stored }
                 .disabled(PulsePowerLayout(stored: stored) == .standard)
+            choices
+            Divider()
+            Toggle("Show iPhone battery at the bottom of the panel", isOn: $showPhone)
+                .onChange(of: showPhone) { _, on in if on { PulsePhoneBattery.shared.start() } }
+            Text("For an iPhone that trusts this Mac, by cable or over Wi-Fi. For Wi-Fi, turn on "
+                + "\u{201C}Show this iPhone when on Wi-Fi\u{201D} for it in Finder, and allow Vorssaint in "
+                + "System Settings → Privacy & Security → Local Network.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// Choices for a block show once it does.
+    @ViewBuilder
+    private var choices: some View {
+        let layout = PulsePowerLayout(stored: stored)
+        if layout.shows(.doubleBar) {
+            Picker("Double bar", selection: $doubleBarStyle) {
+                Text("Two halves").tag(PulseDoubleBarStyle.split)
+                Text("One scale").tag(PulseDoubleBarStyle.single)
+            }
+        }
+        if layout.shows(.circles) {
+            let circles = PulsePanelCircles(stored: storedCircles)
+            ForEach(circles.readings.indices, id: \.self) { index in
+                Picker("Circle \(index + 1)", selection: Binding(
+                    get: { circles.readings[index] },
+                    set: { reading in
+                        var changed = circles
+                        changed.set(reading, at: index)
+                        storedCircles = changed.stored
+                        NotificationCenter.default.post(name: .pulsePowerLayoutChanged, object: nil)
+                    }
+                )) {
+                    ForEach(PulseCircleReading.allCases) { Text($0.title).tag($0) }
+                }
+            }
         }
     }
 

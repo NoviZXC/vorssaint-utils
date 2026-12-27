@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Copyright (C) 2026 NoviZXC
-// Adapted from Pulse 1.1 (https://github.com/NoviZXC/pulse), itself based on
+// Adapted from Pulse (https://github.com/NoviZXC/pulse), itself based on
 // Citrus Battery by Citrus Apps. Personal build, not part of upstream Vorssaint.
 
 import AppKit
@@ -9,17 +9,20 @@ import SwiftUI
 /// A block of Pulse's panel, which can be hidden or moved. The names are saved
 /// in the layout, so keep them stable.
 enum PulsePowerBlock: String, CaseIterable, Identifiable {
-    case charge, health, battery, system, fan, significantEnergy, devices
+    case ring, charge, health, doubleBar, circles, battery, system, fan, significantEnergy, devices
 
     var id: String { rawValue }
 
-    /// Charge and Health are bars drawn as one group.
-    var isMeter: Bool { self == .charge || self == .health }
+    /// The ring and the bars are drawn as one group.
+    var isMeter: Bool { [.ring, .charge, .health, .doubleBar].contains(self) }
+
+    /// Blocks that show other blocks' readings another way: hidden until turned on.
+    static let hiddenByDefault: Set<PulsePowerBlock> = [.doubleBar, .circles]
 
     /// Whether this Mac can ever show the block.
     var isAvailable: Bool {
         switch self {
-        case .charge, .health, .battery: return PowerSampler.hasInternalBattery
+        case .ring, .charge, .health, .doubleBar, .circles, .battery: return PowerSampler.hasInternalBattery
         case .fan: return AppFeature.fanControl.isAvailable && SystemMonitor.fanTelemetryAvailable
         case .system, .significantEnergy, .devices: return true
         }
@@ -27,8 +30,11 @@ enum PulsePowerBlock: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
+        case .ring: return "Charge Ring"
         case .charge: return "Charge"
         case .health: return "Health"
+        case .doubleBar: return "Double Bar"
+        case .circles: return "Circles"
         case .battery: return "Battery"
         case .system: return "System"
         case .fan: return "Fan"
@@ -40,8 +46,11 @@ enum PulsePowerBlock: String, CaseIterable, Identifiable {
     /// What the block shows, for choosing it.
     var contents: String {
         switch self {
+        case .ring: return "Charge and the time left"
         case .charge: return "Charge percentage and bar"
         case .health: return "Maximum capacity and bar"
+        case .doubleBar: return "Charge and health in one wide bar"
+        case .circles: return "Four readings of your choice"
         case .battery: return "Cycles, temperature, charge limit"
         case .system: return "Power draw, charging or discharging"
         case .fan: return "Fan speed and CPU temperature"
@@ -52,8 +61,9 @@ enum PulsePowerBlock: String, CaseIterable, Identifiable {
 
     var tint: Color {
         switch self {
-        case .charge: return .green
+        case .ring, .charge, .doubleBar: return .green
         case .health: return .pink
+        case .circles: return .indigo
         case .battery: return .gray
         case .system: return .orange
         case .fan: return .teal
@@ -64,8 +74,11 @@ enum PulsePowerBlock: String, CaseIterable, Identifiable {
 
     var symbol: String {
         switch self {
+        case .ring: return "circle.dashed"
         case .charge: return "battery.75percent"
         case .health: return "heart.fill"
+        case .doubleBar: return "rectangle.split.2x1.fill"
+        case .circles: return "circle.grid.2x2.fill"
         case .battery: return "arrow.triangle.2.circlepath"
         case .system: return "bolt.fill"
         case .fan: return "fan.fill"
@@ -79,7 +92,8 @@ enum PulsePowerBlock: String, CaseIterable, Identifiable {
 /// leading `-` marks a hidden block.
 struct PulsePowerLayout: Equatable {
     static let key = "pulse.powerLayout"
-    static let standard = PulsePowerLayout(order: PulsePowerBlock.allCases, hidden: [])
+    static let standard = PulsePowerLayout(order: PulsePowerBlock.allCases,
+                                           hidden: PulsePowerBlock.hiddenByDefault)
 
     var order: [PulsePowerBlock]
     var hidden: Set<PulsePowerBlock>
@@ -90,7 +104,7 @@ struct PulsePowerLayout: Equatable {
     }
 
     /// Unknown or repeated names are skipped; blocks the string doesn't mention
-    /// go at their default place, shown.
+    /// go at their default place, shown unless they're hidden by default.
     init(stored: String?) {
         var order: [PulsePowerBlock] = []
         var hidden = Set<PulsePowerBlock>()
@@ -105,6 +119,7 @@ struct PulsePowerLayout: Equatable {
             let before = PulsePowerBlock.allCases[..<index].last { order.contains($0) }
             let position = before.flatMap { order.firstIndex(of: $0) }.map { $0 + 1 } ?? 0
             order.insert(block, at: position)
+            if PulsePowerBlock.hiddenByDefault.contains(block) { hidden.insert(block) }
         }
         self.init(order: order, hidden: hidden)
     }
@@ -126,10 +141,14 @@ struct PulsePowerLayout: Equatable {
         order.move(fromOffsets: [from], toOffset: to > from ? to + 1 : to)
     }
 
+    private var showsTemperatureCircle: Bool {
+        shows(.circles) && PulsePanelCircles.current.readings.contains(.temperature)
+    }
+
     /// What the monitor must read while the tab is open.
     var monitorNeeds: SystemMonitorPanelNeeds {
         SystemMonitorPanelNeeds(power: true, peripheralBattery: shows(.devices),
-                                cpuTemperature: shows(.fan), batteryTemperature: shows(.battery),
+                                cpuTemperature: shows(.fan), batteryTemperature: shows(.battery) || showsTemperatureCircle,
                                 fanSpeed: shows(.fan))
     }
 }
@@ -169,7 +188,7 @@ struct PulsePowerContent: View {
         let layout = PulsePowerLayout(stored: stored)
         let blocks = layout.order.filter { layout.shows($0) && hasContent($0) }
         VStack(alignment: .leading, spacing: 0) {
-            header
+            header(showsTime: !blocks.contains(.ring))
             ForEach(Array(blocks.enumerated()), id: \.element) { index, block in
                 if separatorBefore(index, in: blocks) { PulseSeparator() }
                 content(of: block)
@@ -185,7 +204,7 @@ struct PulsePowerContent: View {
 
     private var power: PowerReading? { monitor.snapshot.power }
 
-    /// One goes between blocks, except inside the Charge and Health bars, and
+    /// One goes between blocks, except inside the ring and bars, and
     /// before the first block unless that's a bar, as in macOS's battery menu.
     private func separatorBefore(_ index: Int, in blocks: [PulsePowerBlock]) -> Bool {
         guard index > 0 else { return !blocks[index].isMeter }
@@ -194,7 +213,8 @@ struct PulsePowerContent: View {
 
     private func hasContent(_ block: PulsePowerBlock) -> Bool {
         switch block {
-        case .charge: return power?.chargePercent != nil
+        case .ring, .charge, .doubleBar: return power?.chargePercent != nil
+        case .circles: return power?.hasBattery == true
         case .health: return power?.healthPercent != nil
         case .battery: return power?.hasBattery == true
         case .system: return power?.systemWatts != nil || power?.batteryWatts != nil
@@ -204,12 +224,13 @@ struct PulsePowerContent: View {
         }
     }
 
-    private var header: some View {
+    /// The time left goes under the Mac's name unless the ring shows it.
+    private func header(showsTime: Bool) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(PulseMacName.current)
                 .font(.system(size: 13, weight: .bold))
                 .lineLimit(1)
-            Text(statusLine)
+            Text(statusLine(showsTime: showsTime))
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
@@ -218,7 +239,7 @@ struct PulsePowerContent: View {
         .pulseRow(vertical: 6)
     }
 
-    private var statusLine: String {
+    private func statusLine(showsTime: Bool) -> String {
         guard let power else { return "Reading…" }
         guard power.hasBattery else { return "Power Source: Power Adapter" }
         var parts = ["Power Source: \(power.externalConnected ? "Power Adapter" : "Battery")"]
@@ -229,15 +250,8 @@ struct PulsePowerContent: View {
             } else if ChargeLimit.current.isHolding(fraction: charge) {
                 parts.append("Charging On Hold")
             }
-        } else {
-            let time = BatteryReadings.timeRemaining(charging: power.isCharging)
-            if time.calculating {
-                parts.append(power.isCharging ? "Calculating time until full…" : "Calculating time left…")
-            } else if let minutes = time.minutes, minutes > 0 {
-                let text = minutes < 60 ? "\(minutes) min"
-                    : minutes % 60 == 0 ? "\(minutes / 60) h" : "\(minutes / 60) h \(minutes % 60) min"
-                parts.append("\(text) \(power.isCharging ? "until full" : "left")")
-            }
+        } else if showsTime, let time = PulseBatteryTimeKeeper.shared.current {
+            parts.append(time.summary)
         }
         return parts.joined(separator: " · ")
     }
@@ -245,6 +259,15 @@ struct PulsePowerContent: View {
     @ViewBuilder
     private func content(of block: PulsePowerBlock) -> some View {
         switch block {
+        case .ring:
+            if let power { PulseChargeRing(power: power, time: PulseBatteryTimeKeeper.shared.current) }
+        case .doubleBar:
+            if let power { PulseDoubleBar(power: power) }
+        case .circles:
+            if let power {
+                PulseCircles(power: power, time: PulseBatteryTimeKeeper.shared.current,
+                             temperature: batteryTemperature)
+            }
         case .charge:
             let charge = Double(power?.chargePercent ?? 0) / 100
             PulseMeter(title: "Charge", value: "\(power?.chargePercent ?? 0)%", fraction: charge,
@@ -256,9 +279,7 @@ struct PulsePowerContent: View {
         case .battery:
             PulseHeader(title: "Battery")
             PulseValueRow(title: "Cycles", value: power?.cycleCount.map(String.init))
-            PulseValueRow(title: "Temperature",
-                          value: (monitor.snapshot.batteryTemperature ?? BatteryReadings.temperatureCelsius())
-                              .map(temperature))
+            PulseValueRow(title: "Temperature", value: batteryTemperature)
             if let limit = ChargeLimit.current.limitPercent {
                 PulseValueRow(title: "Charge Limit", value: "\(limit)%")
             }
@@ -301,6 +322,10 @@ struct PulsePowerContent: View {
                 .pulseRow()
             }
         }
+    }
+
+    private var batteryTemperature: String? {
+        (monitor.snapshot.batteryTemperature ?? BatteryReadings.temperatureCelsius()).map(temperature)
     }
 
     private func watts(_ value: Double) -> String { String(format: "%.1f W", locale: .current, value) }
@@ -418,7 +443,7 @@ private struct PulseBlockDrop: DropDelegate {
 
 // MARK: - Rows
 
-private extension View {
+extension View {
     /// The insets of a macOS menu item.
     func pulseRow(vertical: CGFloat = 4) -> some View {
         frame(maxWidth: .infinity, alignment: .leading)

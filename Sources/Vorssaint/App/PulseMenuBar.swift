@@ -359,12 +359,10 @@ enum PulseMenuBar {
                 .map(temperatureText)
         }
         v.healthFraction = power?.healthPercent.map { $0 / 100 }
-        // As Pulse: time to empty on battery, time to full while charging.
-        if shown.contains(.timeRemaining) {
-            let time = BatteryReadings.timeRemaining()
-            v.timeRemainingMinutes = time.minutes
-            v.isCalculatingTimeRemaining = time.calculating
-        }
+        // As Pulse: time to empty on battery, time to the limit while charging.
+        let time = PulseBatteryTimeKeeper.shared.current
+        v.timeRemainingMinutes = time?.minutes
+        v.isCalculatingTimeRemaining = time?.isCalculating ?? false
         v.isCharging = isCharging
         v.isExternalPowerConnected = externalConnected
         v.isFullyCharged = externalConnected && !isCharging && percent >= 100
@@ -722,7 +720,6 @@ enum PulseMenuBar {
 enum BatteryReadings {
     private static let lock = NSLock()
     private static var temperature: (value: Double?, at: Date)?
-    private static var time: (minutes: Int?, calculating: Bool, charging: Bool, at: Date)?
 
     /// The battery's own sensor, in °C (AppleSmartBattery reports hundredths).
     static func temperatureCelsius() -> Double? {
@@ -741,30 +738,5 @@ enum BatteryReadings {
         }
         temperature = (value, Date())
         return value
-    }
-
-    /// macOS's estimate: to empty on battery, to full while charging.
-    static func timeRemaining(charging expected: Bool? = nil) -> (minutes: Int?, calculating: Bool) {
-        lock.lock(); defer { lock.unlock() }
-        if let time, Date().timeIntervalSince(time.at) < 10, expected == nil || expected == time.charging { return (time.minutes, time.calculating) }
-        var minutes: Int?
-        var calculating = false
-        var isCharging = false
-        if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
-           let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
-            for source in sources {
-                guard let description = IOPSGetPowerSourceDescription(info, source)?.takeUnretainedValue()
-                        as? [String: Any],
-                      description[kIOPSTypeKey] as? String == kIOPSInternalBatteryType else { continue }
-                let charging = description[kIOPSIsChargingKey] as? Bool ?? false
-                isCharging = charging
-                let key = charging ? kIOPSTimeToFullChargeKey : kIOPSTimeToEmptyKey
-                if let value = description[key] as? Int {
-                    if value < 0 { calculating = true } else { minutes = value }
-                }
-            }
-        }
-        time = (minutes, calculating, isCharging, Date())
-        return (minutes, calculating)
     }
 }
